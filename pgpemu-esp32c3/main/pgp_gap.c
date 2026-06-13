@@ -90,7 +90,29 @@ void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *par
                  param->update_conn_params.latency,
                  param->update_conn_params.timeout);
         break;
+    case ESP_GAP_BLE_SEC_REQ_EVT:
+        // peer is requesting to start pairing/bonding: we must grant it or the
+        // link stalls in the "pairing" phase and the phone eventually gives up.
+        ESP_LOGI(BT_GAP_TAG, "SEC_REQ_EVT: granting security request");
+        esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, true);
+        break;
+    case ESP_GAP_BLE_AUTH_CMPL_EVT:
+        ESP_LOGI(BT_GAP_TAG, "AUTH_CMPL: success=%d, fail_reason=0x%x, auth_mode=0x%x, addr_type=%d",
+                 param->ble_security.auth_cmpl.success,
+                 param->ble_security.auth_cmpl.fail_reason,
+                 param->ble_security.auth_cmpl.auth_mode,
+                 param->ble_security.auth_cmpl.addr_type);
+        break;
+    case ESP_GAP_BLE_KEY_EVT:
+        ESP_LOGI(BT_GAP_TAG, "KEY_EVT: key_type=%d", param->ble_security.ble_key.key_type);
+        break;
+    case ESP_GAP_BLE_PASSKEY_REQ_EVT:
+    case ESP_GAP_BLE_NC_REQ_EVT:
+    case ESP_GAP_BLE_PASSKEY_NOTIF_EVT:
+        ESP_LOGW(BT_GAP_TAG, "unexpected passkey/numeric-compare security event %d (IO cap is NONE)", event);
+        break;
     default:
+        ESP_LOGD(BT_GAP_TAG, "unhandled GAP event %d", event);
         break;
     }
 }

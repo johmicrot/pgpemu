@@ -492,9 +492,11 @@ void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts
 
         esp_ble_set_encryption(param->connect.remote_bda, ESP_BLE_SEC_ENCRYPT_MITM);
 
-        // keep advertising so further centrals can join while earlier
-        // handshakes are still running (up to the configured target).
-        advertise_if_needed();
+        // NOTE: do NOT re-advertise here. A real Pokemon GO Plus goes silent
+        // once connected; advertising during this connection's bonding+cert
+        // handshake disrupts it (the app never starts the handshake). We
+        // re-advertise only after a handshake completes (see pgp_handshake.c),
+        // which still lets additional phones join, just one at a time.
         break;
     case ESP_GATTS_DISCONNECT_EVT:
         pgp_handshake_disconnect(param->disconnect.conn_id);

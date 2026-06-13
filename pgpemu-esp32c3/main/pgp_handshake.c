@@ -205,9 +205,11 @@ void handle_pgp_handshake_second(esp_gatt_if_t gatts_if,
                                     sizeof(notify_data), notify_data, false);
 
         client_state->cert_state = 6;
-        // the connection is already counted and re-advertised from
-        // ESP_GATTS_CONNECT_EVT; this only marks the full handshake complete.
+        // the connection was already counted at ESP_GATTS_CONNECT_EVT; now that
+        // this handshake is done, re-advertise so the next phone can join (we
+        // deliberately do NOT advertise during a handshake, which breaks it).
         ESP_LOGI(HANDSHAKE_TAG, "conn_id=%d handshake complete", conn_id);
+        advertise_if_needed();
         break;
     }
     case 3: // reconnection #1: entry point
@@ -269,6 +271,8 @@ void handle_pgp_handshake_second(esp_gatt_if_t gatts_if,
 
             client_state->cert_state = 6;
             connection_update(conn_id);
+            // reconnection finished: re-advertise for the next phone
+            advertise_if_needed();
         }
         break;
     }
