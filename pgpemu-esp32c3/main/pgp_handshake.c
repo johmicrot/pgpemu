@@ -41,7 +41,8 @@ void handle_pgp_handshake_first(esp_gatt_if_t gatts_if, uint16_t descr_value, ui
             client_state->cert_buffer[0] = 3;
             memcpy(client_state->cert_buffer + 4, client_state->reconnect_challenge, 32);
 
-            esp_ble_gatts_set_attr_value(certificate_handle_table[IDX_CHAR_SFIDA_TO_CENTRAL_VAL], 36, client_state->cert_buffer);
+            // serve this length per-connection from ESP_GATTS_READ_EVT (RSP_BY_APP)
+            client_state->cert_buffer_len = 36;
 
             client_state->cert_state = 3;
         }
@@ -68,7 +69,7 @@ void handle_pgp_handshake_first(esp_gatt_if_t gatts_if, uint16_t descr_value, ui
             generate_chal_0(bt_mac, client_state->the_challenge, client_state->main_nonce, client_state->session_key, client_state->outer_nonce,
                             (struct challenge_data *)client_state->cert_buffer);
 
-            esp_ble_gatts_set_attr_value(certificate_handle_table[IDX_CHAR_SFIDA_TO_CENTRAL_VAL], 378, client_state->cert_buffer);
+            client_state->cert_buffer_len = 378;
         }
 
         ESP_LOGD(HANDSHAKE_TAG, "start CERT PAIRING, conn_id=%d", conn_id);
@@ -135,7 +136,7 @@ void handle_pgp_handshake_second(esp_gatt_if_t gatts_if,
             // ESP_LOG_BUFFER_HEX(HANDSHAKE_TAG, temp, sizeof(temp));
             // ESP_LOG_BUFFER_HEX(HANDSHAKE_TAG, cert_buffer, 52);
 
-            esp_ble_gatts_set_attr_value(certificate_handle_table[IDX_CHAR_SFIDA_TO_CENTRAL_VAL], 52, client_state->cert_buffer);
+            client_state->cert_buffer_len = 52;
             esp_ble_gatts_send_indicate(gatts_if, conn_id, certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_VAL], sizeof(notify_data), notify_data, false);
 
             client_state->cert_state = 1;
@@ -166,7 +167,7 @@ void handle_pgp_handshake_second(esp_gatt_if_t gatts_if,
 
         memcpy(client_state->cert_buffer, temp, 20);
 
-        esp_ble_gatts_set_attr_value(certificate_handle_table[IDX_CHAR_SFIDA_TO_CENTRAL_VAL], 20, client_state->cert_buffer);
+        client_state->cert_buffer_len = 20;
         esp_ble_gatts_send_indicate(gatts_if, conn_id, certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_VAL], sizeof(notify_data), notify_data, false);
 
         client_state->cert_state = 2;
@@ -204,8 +205,9 @@ void handle_pgp_handshake_second(esp_gatt_if_t gatts_if,
                                     sizeof(notify_data), notify_data, false);
 
         client_state->cert_state = 6;
-        connection_start(conn_id);
-        advertise_if_needed();
+        // the connection is already counted and re-advertised from
+        // ESP_GATTS_CONNECT_EVT; this only marks the full handshake complete.
+        ESP_LOGI(HANDSHAKE_TAG, "conn_id=%d handshake complete", conn_id);
         break;
     }
     case 3: // reconnection #1: entry point
@@ -246,7 +248,7 @@ void handle_pgp_handshake_second(esp_gatt_if_t gatts_if,
         memset(notify_data, 0, 4);
         notify_data[0] = 0x05;
 
-        esp_ble_gatts_set_attr_value(certificate_handle_table[IDX_CHAR_SFIDA_TO_CENTRAL_VAL], 20, client_state->cert_buffer);
+        client_state->cert_buffer_len = 20;
         esp_ble_gatts_send_indicate(gatts_if, conn_id, certificate_handle_table[IDX_CHAR_SFIDA_COMMANDS_VAL], sizeof(notify_data), notify_data, false);
 
         client_state->cert_state = 5;

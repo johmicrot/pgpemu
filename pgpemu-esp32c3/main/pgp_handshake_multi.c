@@ -6,8 +6,12 @@
 
 #include "led_output.h"
 #include "log_tags.h"
+#include "pgp_autobutton.h"
 
 static int active_connections = 0;
+
+// assigns a unique generation id to each new physical connection instance
+static uint32_t next_generation = 0;
 
 #define MAX_CONNECTIONS CONFIG_BT_ACL_CONNECTIONS
 
@@ -95,16 +99,60 @@ int get_cert_state(uint16_t conn_id)
     return entry->cert_state;
 }
 
-void connection_start(uint16_t conn_id)
+const uint8_t *pgp_get_cert_buffer(uint16_t conn_id)
 {
-    active_connections++;
-
     client_state_t *entry = get_client_state_entry(conn_id);
     if (!entry)
     {
-        ESP_LOGE(HANDSHAKE_TAG, "connection_start: conn_id %d unknown", conn_id);
+        return NULL;
+    }
+    return entry->cert_buffer;
+}
+
+uint16_t pgp_get_cert_buffer_len(uint16_t conn_id)
+{
+    client_state_t *entry = get_client_state_entry(conn_id);
+    if (!entry)
+    {
+        return 0;
+    }
+    return entry->cert_buffer_len;
+}
+
+void set_conn_mtu(uint16_t conn_id, uint16_t mtu)
+{
+    client_state_t *entry = get_client_state_entry(conn_id);
+    if (!entry)
+    {
+        ESP_LOGW(HANDSHAKE_TAG, "set_conn_mtu: conn_id %d unknown", conn_id);
         return;
     }
+    entry->mtu = mtu;
+}
+
+uint32_t get_conn_generation(uint16_t conn_id)
+{
+    client_state_t *entry = get_client_state_entry(conn_id);
+    if (!entry)
+    {
+        return 0;
+    }
+    return entry->generation;
+}
+
+void connection_start(uint16_t conn_id)
+{
+    // called from ESP_GATTS_CONNECT_EVT: create the per-connection state up
+    // front so all later handlers (read/write/mtu/button) can find it, and
+    // count the physical connection symmetrically with connection_stop().
+    client_state_t *entry = get_or_create_client_state_entry(conn_id);
+    if (!entry)
+    {
+        ESP_LOGE(HANDSHAKE_TAG, "connection_start: no free slot for conn_id %d", conn_id);
+        return;
+    }
+
+    active_connections++;
     if (active_connections == 1)
     {
         // turn leds off
@@ -112,11 +160,12 @@ void connection_start(uint16_t conn_id)
     }
 
     entry->conn_id = conn_id;
+    entry->mtu = 23; // default ATT MTU until ESP_GATTS_MTU_EVT
+    entry->generation = ++next_generation; // unique to this connection instance
     entry->connection_start = xTaskGetTickCount();
 
-    ESP_LOGI(HANDSHAKE_TAG, "conn_id=%d connected, active_connections=%d, handshake_duration=%d ms",
-             conn_id, active_connections,
-             pdTICKS_TO_MS(entry->connection_start - entry->handshake_start));
+    ESP_LOGI(HANDSHAKE_TAG, "conn_id=%d connected, active_connections=%d, gen=%u",
+             conn_id, active_connections, entry->generation);
 }
 
 void connection_update(uint16_t conn_id)
@@ -157,6 +206,9 @@ void connection_stop(uint16_t conn_id)
 
     ESP_LOGI(HANDSHAKE_TAG, "conn_id=%d was connected for %d ms", conn_id,
              pdTICKS_TO_MS(entry->connection_end - entry->connection_start));
+
+    // drop any pending auto-button press queued for this connection
+    autobutton_clear_conn(conn_id);
 
     // TODO: we scrub the client state here. this means we won't know if he has the reconnection key when he connects again
     delete_client_state_entry(entry);

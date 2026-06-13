@@ -203,11 +203,7 @@ void handle_led_notify_from_app(esp_gatt_if_t gatts_if, uint16_t conn_id, const 
         {
             ESP_LOGD(LEDHANDLER_TAG, "queueing push button after %d ms, conn_id=%d", delay, conn_id);
 
-            button_queue_item_t item;
-            item.gatts_if = gatts_if;
-            item.conn_id = conn_id;
-            item.delay = delay;
-            xQueueSend(button_queue, &item, portMAX_DELAY);
+            autobutton_enqueue(gatts_if, conn_id, delay);
         }
     }
 }

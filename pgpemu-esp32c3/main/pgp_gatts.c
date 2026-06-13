@@ -39,7 +39,7 @@ static const uint8_t CERT_INST_ID = 2;
  *  the data length must be less than MAX_VALUE_LENGTH.
  */
 #define MAX_VALUE_LENGTH 500
-#define PREPARE_BUF_MAX_SIZE 1024
+// PREPARE_BUF_MAX_SIZE is defined in pgp_handshake_multi.h (per-connection buffer)
 #define CHAR_DECLARATION_SIZE (sizeof(uint8_t))
 
 uint16_t battery_handle_table[BATTERY_LAST_IDX];
@@ -61,15 +61,6 @@ static uint8_t raw_scan_rsp_data[] = {
     /* service uuid */
     0x03, 0x03, 0xFF, 0x00};
 
-typedef struct
-{
-    uint16_t handle;
-    uint8_t *prepare_buf;
-    int prepare_len;
-} prepare_type_env_t;
-
-static prepare_type_env_t prepare_write_env;
-
 struct gatts_profile_inst
 {
     esp_gatts_cb_t gatts_cb;
@@ -87,8 +78,6 @@ struct gatts_profile_inst
 };
 
 static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param);
-static void pgp_prepare_write_event_env(esp_gatt_if_t gatts_if, prepare_type_env_t *prepare_write_env, esp_ble_gatts_cb_param_t *param);
-static void pgp_exec_write_event_env(esp_gatt_if_t gatts_if, prepare_type_env_t *prepare_write_env, esp_ble_gatts_cb_param_t *param);
 
 /* One gatt-based profile one app_id and one gatts_if, this array will store the gatts_if returned by ESP_GATTS_REG_EVT */
 static struct gatts_profile_inst pgp_profile_tab[PROFILE_NUM] = {
@@ -221,8 +210,11 @@ static const esp_gatts_attr_db_t gatt_db_certificate[CERT_LAST_IDX] = {
     /* Characteristic Declaration */
     [IDX_CHAR_SFIDA_TO_CENTRAL] =
         {{ESP_GATT_AUTO_RSP}, {ESP_UUID_LEN_16, (uint8_t *)&character_declaration_uuid, ESP_GATT_PERM_READ, CHAR_DECLARATION_SIZE, CHAR_DECLARATION_SIZE, (uint8_t *)&char_prop_read}},
+    // RSP_BY_APP: reads are answered per-connection in ESP_GATTS_READ_EVT from
+    // each client's own cert_buffer (the static cert_buffer below is only a
+    // placeholder so the attribute table has a valid initial value/pointer).
     [IDX_CHAR_SFIDA_TO_CENTRAL_VAL] =
-        {{ESP_GATT_AUTO_RSP}, {ESP_UUID_LEN_128, (uint8_t *)&GATTS_CHAR_UUID_SFIDA_TO_CENTRAL, ESP_GATT_PERM_READ, MAX_VALUE_LENGTH, sizeof(cert_buffer), (uint8_t *)cert_buffer}},
+        {{ESP_GATT_RSP_BY_APP}, {ESP_UUID_LEN_128, (uint8_t *)&GATTS_CHAR_UUID_SFIDA_TO_CENTRAL, ESP_GATT_PERM_READ, MAX_VALUE_LENGTH, sizeof(cert_buffer), (uint8_t *)cert_buffer}},
 };
 
 void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param)
@@ -273,19 +265,58 @@ void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts
     }
     break;
     case ESP_GATTS_READ_EVT:
-        ESP_LOGI(BT_GATTS_TAG, "ESP_GATTS_READ_EVT: %s, conn_id=%d",
-                 char_name_from_handle(param->read.handle), param->read.conn_id);
-        if (pgp_get_handshake_state(param->read.conn_id) == 1)
+        ESP_LOGI(BT_GATTS_TAG, "ESP_GATTS_READ_EVT: %s, conn_id=%d, offset=%d",
+                 char_name_from_handle(param->read.handle), param->read.conn_id, param->read.offset);
+        if (param->read.handle == certificate_handle_table[IDX_CHAR_SFIDA_TO_CENTRAL_VAL])
         {
-            if (esp_log_level_get(BT_GATTS_TAG) >= ESP_LOG_VERBOSE)
+            // SFIDA_TO_CENTRAL is RSP_BY_APP: we must answer with THIS
+            // connection's own buffer, exactly once, or the link stalls.
+            // The stack does not slice by offset for us; it only truncates our
+            // length to the MTU, so each blob read returns the slice from
+            // read.offset onward.
+            esp_gatt_rsp_t rsp;
+            memset(&rsp, 0, sizeof(rsp));
+            rsp.attr_value.handle = param->read.handle;
+            rsp.attr_value.auth_req = ESP_GATT_AUTH_REQ_NONE;
+
+            const uint8_t *buf = pgp_get_cert_buffer(param->read.conn_id);
+            uint16_t total = pgp_get_cert_buffer_len(param->read.conn_id);
+            uint16_t offset = param->read.offset;
+
+            if (buf == NULL)
             {
-                ESP_LOGV(BT_GATTS_TAG, "DATA SENT TO APP");
-                if (gatt_db_certificate[IDX_CHAR_SFIDA_TO_CENTRAL_VAL].att_desc.value)
-                {
-                    ESP_LOG_BUFFER_HEX(BT_GATTS_TAG, gatt_db_certificate[IDX_CHAR_SFIDA_TO_CENTRAL_VAL].att_desc.value, 52);
-                }
+                ESP_LOGE(BT_GATTS_TAG, "read for unknown conn_id=%d", param->read.conn_id);
+                esp_ble_gatts_send_response(gatts_if, param->read.conn_id, param->read.trans_id,
+                                            ESP_GATT_INVALID_HANDLE, NULL);
+                break;
+            }
+            if (offset > total)
+            {
+                esp_ble_gatts_send_response(gatts_if, param->read.conn_id, param->read.trans_id,
+                                            ESP_GATT_INVALID_OFFSET, NULL);
+                break;
+            }
+
+            uint16_t chunk = total - offset;
+            if (chunk > ESP_GATT_MAX_ATTR_LEN)
+            {
+                chunk = ESP_GATT_MAX_ATTR_LEN;
+            }
+            rsp.attr_value.len = chunk;
+            if (chunk > 0)
+            {
+                memcpy(rsp.attr_value.value, buf + offset, chunk);
+            }
+
+            esp_err_t err = esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
+                                                        param->read.trans_id, ESP_GATT_OK, &rsp);
+            if (err != ESP_OK)
+            {
+                ESP_LOGE(BT_GATTS_TAG, "send_response failed: %d", err);
             }
         }
+        // all other characteristics are AUTO_RSP: the stack already answered,
+        // so we must NOT send a response here (that would double-respond).
         break;
     case ESP_GATTS_WRITE_EVT:
         ESP_LOGI(BT_GATTS_TAG, "ESP_GATTS_WRITE_EVT: %s, conn_id=%d",
@@ -358,17 +389,74 @@ void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts
         }
         else
         {
-            /* handle prepare write */
-            pgp_prepare_write_event_env(gatts_if, &prepare_write_env, param);
+            // prepared (long) write fragment: reassemble into THIS connection's
+            // own buffer so two clients doing long writes concurrently can't
+            // corrupt each other (the old global prepare_write_env did).
+            client_state_t *cs = get_or_create_client_state_entry(param->write.conn_id);
+            if (cs)
+            {
+                if (cs->prepare_handle != param->write.handle)
+                {
+                    // first fragment of a new prepared write for this connection
+                    cs->prepare_handle = param->write.handle;
+                    cs->prepare_len = 0;
+                }
+                // bound by MAX_VALUE_LENGTH (the attributes' declared max): the
+                // stack rejects longer prepared writes but still delivers the
+                // fragments to us, so don't store data it refused. MAX_VALUE_LENGTH
+                // (500) <= PREPARE_BUF_MAX_SIZE (1024), so prepare_buf can't overflow.
+                if ((uint32_t)param->write.offset + param->write.len <= MAX_VALUE_LENGTH)
+                {
+                    memcpy(cs->prepare_buf + param->write.offset, param->write.value, param->write.len);
+                    if (param->write.offset + param->write.len > cs->prepare_len)
+                    {
+                        cs->prepare_len = param->write.offset + param->write.len;
+                    }
+                }
+                else
+                {
+                    ESP_LOGE(BT_GATTS_TAG, "prepare write too long, ignored: conn_id=%d offset=%d len=%d",
+                             param->write.conn_id, param->write.offset, param->write.len);
+                }
+            }
+            // CENTRAL_TO_SFIDA / LED are AUTO_RSP: the stack already sent the
+            // prepare-write-response (need_rsp==false), so we must not respond.
         }
         break;
     case ESP_GATTS_EXEC_WRITE_EVT:
-        // the length of gattc prapare write data must be less than MAX_VALUE_LENGTH.
-        ESP_LOGD(BT_GATTS_TAG, "ESP_GATTS_EXEC_WRITE_EVT");
-        pgp_exec_write_event_env(gatts_if, &prepare_write_env, param);
+    {
+        ESP_LOGD(BT_GATTS_TAG, "ESP_GATTS_EXEC_WRITE_EVT, conn_id=%d, flag=%d",
+                 param->exec_write.conn_id, param->exec_write.exec_write_flag);
+        client_state_t *cs = get_client_state_entry(param->exec_write.conn_id);
+        // require prepare_len > 0: ignore an execute with no successfully
+        // buffered fragments (e.g. a write the stack rejected as too long).
+        if (cs && param->exec_write.exec_write_flag == ESP_GATT_PREP_WRITE_EXEC && cs->prepare_len > 0)
+        {
+            if (cs->prepare_handle == certificate_handle_table[IDX_CHAR_CENTRAL_TO_SFIDA_VAL])
+            {
+                handle_pgp_handshake_second(gatts_if, cs->prepare_buf, cs->prepare_len,
+                                            param->exec_write.conn_id);
+            }
+            else if (cs->prepare_handle == led_button_handle_table[IDX_CHAR_LED_VAL])
+            {
+                handle_led_notify_from_app(gatts_if, param->exec_write.conn_id, cs->prepare_buf);
+            }
+        }
+        else if (param->exec_write.exec_write_flag == ESP_GATT_PREP_WRITE_CANCEL)
+        {
+            ESP_LOGI(BT_GATTS_TAG, "ESP_GATT_PREP_WRITE_CANCEL conn_id=%d", param->exec_write.conn_id);
+        }
+        if (cs)
+        {
+            cs->prepare_len = 0;
+            cs->prepare_handle = 0;
+        }
+        // AUTO_RSP attributes: the stack auto-answers the exec write.
         break;
+    }
     case ESP_GATTS_MTU_EVT:
-        ESP_LOGD(BT_GATTS_TAG, "ESP_GATTS_MTU_EVT, MTU %d", param->mtu.mtu);
+        ESP_LOGD(BT_GATTS_TAG, "ESP_GATTS_MTU_EVT, conn_id=%d, MTU %d", param->mtu.conn_id, param->mtu.mtu);
+        set_conn_mtu(param->mtu.conn_id, param->mtu.mtu);
         break;
     case ESP_GATTS_CONF_EVT:
         ESP_LOGD(BT_GATTS_TAG, "ESP_GATTS_CONF_EVT, status = %d", param->conf.status);
@@ -381,6 +469,11 @@ void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts
                  param->connect.conn_id,
                  param->connect.remote_bda[0], param->connect.remote_bda[1], param->connect.remote_bda[2],
                  param->connect.remote_bda[3], param->connect.remote_bda[4], param->connect.remote_bda[5]);
+
+        // create per-connection state and count the connection NOW (before the
+        // handshake), so read/write/mtu/button handlers can find it and so a
+        // stalled handshake can't wedge the connection count.
+        connection_start(param->connect.conn_id);
 
         esp_ble_conn_update_params_t conn_params = {
             .min_int = 0,
@@ -398,6 +491,10 @@ void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts
         esp_ble_gap_update_conn_params(&conn_params);
 
         esp_ble_set_encryption(param->connect.remote_bda, ESP_BLE_SEC_ENCRYPT_MITM);
+
+        // keep advertising so further centrals can join while earlier
+        // handshakes are still running (up to the configured target).
+        advertise_if_needed();
         break;
     case ESP_GATTS_DISCONNECT_EVT:
         pgp_handshake_disconnect(param->disconnect.conn_id);
@@ -507,100 +604,7 @@ void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp
     } while (0);
 }
 
-void pgp_prepare_write_event_env(esp_gatt_if_t gatts_if, prepare_type_env_t *prepare_write_env, esp_ble_gatts_cb_param_t *param)
-{
-    ESP_LOGD(BT_GATTS_TAG, "prepare write, handle=%d, value len=%d", param->write.handle, param->write.len);
-    esp_gatt_status_t status = ESP_GATT_OK;
-    if (prepare_write_env->prepare_buf == NULL)
-    {
-        prepare_write_env->handle = param->write.handle;
-        prepare_write_env->prepare_buf = (uint8_t *)malloc(PREPARE_BUF_MAX_SIZE * sizeof(uint8_t));
-        prepare_write_env->prepare_len = 0;
-        if (prepare_write_env->prepare_buf == NULL)
-        {
-            ESP_LOGE(BT_GATTS_TAG, "%s, Gatt_server prep no mem", __func__);
-            status = ESP_GATT_NO_RESOURCES;
-        }
-    }
-    else
-    {
-        if (param->write.offset > PREPARE_BUF_MAX_SIZE)
-        {
-            status = ESP_GATT_INVALID_OFFSET;
-        }
-        else if ((param->write.offset + param->write.len) > PREPARE_BUF_MAX_SIZE)
-        {
-            status = ESP_GATT_INVALID_ATTR_LEN;
-        }
-    }
-    /*send response when param->write.need_rsp is true */
-    if (param->write.need_rsp)
-    {
-        ESP_LOGE(BT_GATTS_TAG, "need_rsp not implemented");
-#if 0
-        esp_gatt_rsp_t *gatt_rsp = (esp_gatt_rsp_t *)malloc(sizeof(esp_gatt_rsp_t));
-        if (gatt_rsp != NULL)
-        {
-
-            /*
-                gatt_rsp->attr_value.len = param->write.len;
-                gatt_rsp->attr_value.handle = param->write.handle;
-                gatt_rsp->attr_value.offset = param->write.offset;
-                gatt_rsp->attr_value.auth_req = ESP_GATT_AUTH_REQ_NONE;
-                memcpy(gatt_rsp->attr_value.value, param->write.value, param->write.len);
-                esp_err_t response_err = esp_ble_gatts_send_response(gatts_if, param->write.conn_id, param->write.trans_id, status, gatt_rsp);
-                if (response_err != ESP_OK){
-                   ESP_LOGE(GATTS_TABLE_TAG, "Send response error");
-                }
-                free(gatt_rsp);
-            */
-        }
-        else
-        {
-            ESP_LOGE(BT_GATTS_TAG, "%s, malloc failed", __func__);
-        }
-#endif
-    }
-    if (status != ESP_GATT_OK)
-    {
-        return;
-    }
-    memcpy(prepare_write_env->prepare_buf + param->write.offset,
-           param->write.value,
-           param->write.len);
-    prepare_write_env->prepare_len += param->write.len;
-}
-
-void pgp_exec_write_event_env(esp_gatt_if_t gatts_if, prepare_type_env_t *prepare_write_env, esp_ble_gatts_cb_param_t *param)
-{
-    if (param->exec_write.exec_write_flag == ESP_GATT_PREP_WRITE_EXEC && prepare_write_env->prepare_buf)
-    {
-        ESP_LOG_BUFFER_HEX(BT_GATTS_TAG, prepare_write_env->prepare_buf, prepare_write_env->prepare_len);
-
-        // it seems that this will be called only by Android version of the Pokemon Go App
-        ESP_LOGD(BT_GATTS_TAG, "WRITE EVT");
-
-        if (certificate_handle_table[IDX_CHAR_CENTRAL_TO_SFIDA_VAL] == prepare_write_env->handle)
-        {
-
-            handle_pgp_handshake_second(gatts_if,
-                                        prepare_write_env->prepare_buf,
-                                        prepare_write_env->prepare_len,
-                                        param->write.conn_id);
-        }
-        else if (led_button_handle_table[IDX_CHAR_LED_VAL] == prepare_write_env->handle)
-        {
-            handle_led_notify_from_app(gatts_if, param->write.conn_id, prepare_write_env->prepare_buf);
-        }
-    }
-    else
-    {
-        ESP_LOGI(BT_GATTS_TAG, "ESP_GATT_PREP_WRITE_CANCEL");
-    }
-    if (prepare_write_env->prepare_buf)
-    {
-        free(prepare_write_env->prepare_buf);
-        prepare_write_env->prepare_buf = NULL;
-    }
-    prepare_write_env->prepare_len = 0;
-}
+// NOTE: prepared/long writes are now reassembled per-connection inside
+// client_state_t (see ESP_GATTS_WRITE_EVT / ESP_GATTS_EXEC_WRITE_EVT above).
+// The former global prepare_write_env helpers were removed because a single
+// shared buffer corrupted concurrent long writes from multiple connections.
