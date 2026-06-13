@@ -6,7 +6,7 @@
 Settings settings = {
     .mutex = NULL,
     .chosen_device = 0,
-    .target_active_connections = 1,
+    .target_active_connections = 4,
     .autocatch = true,
     .autospin = true,
     .powerbank_ping = false,
