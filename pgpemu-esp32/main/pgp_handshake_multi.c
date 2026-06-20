@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_gap_ble_api.h"
 
 #include "pgp_handshake_multi.h"
 
@@ -16,6 +17,12 @@ static uint16_t conn_id_map[MAX_CONNECTIONS] = {0};
 
 // keep track of handshake state per connection
 static client_state_t client_states[MAX_CONNECTIONS] = {0};
+
+// instrumentation: lifetime connect/disconnect tally + HCI disconnect-reason
+// histogram, for diagnosing the controller connection-slot leak.
+static uint32_t total_connects = 0;
+static uint32_t total_disconnects = 0;
+static uint32_t disconnect_reason_counts[256] = {0};
 
 void init_handshake_multi()
 {
@@ -61,7 +68,9 @@ client_state_t *get_or_create_client_state_entry(uint16_t conn_id)
             // set default values
             memset(&client_states[i], 0, sizeof(client_state_t));
             client_states[i].conn_id = conn_id;
-            client_states[i].handshake_start = xTaskGetTickCount();
+            // handshake_start is set when the real handshake begins (in pgp_handshake.c),
+            // not when the slot is created. this lets the phone spend time on the
+            // pairing dialog without triggering the stale-handshake watchdog.
 
             return &client_states[i];
         }
@@ -132,19 +141,6 @@ void connection_update(uint16_t conn_id)
 
 void connection_stop(uint16_t conn_id)
 {
-    active_connections--;
-    if (active_connections < 0)
-    {
-        // I'm not entirely sure that we covered all paths so try to save something in case of mistakes
-        ESP_LOGE(HANDSHAKE_TAG, "we counted connections wrong!");
-        active_connections = 0;
-    }
-    if (active_connections == 0)
-    {
-        // show blue as long as nobody is connected
-        show_rgb_event(false, false, true, 0);
-    }
-
     client_state_t *entry = get_client_state_entry(conn_id);
     if (!entry)
     {
@@ -152,14 +148,83 @@ void connection_stop(uint16_t conn_id)
         return;
     }
 
-    entry->connection_end = xTaskGetTickCount();
+    // only decrement if connection_start() was called (handshake completed)
+    if (entry->connection_start != 0)
+    {
+        active_connections--;
+        if (active_connections < 0)
+        {
+            ESP_LOGE(HANDSHAKE_TAG, "we counted connections wrong!");
+            active_connections = 0;
+        }
+
+        entry->connection_end = xTaskGetTickCount();
+        ESP_LOGI(HANDSHAKE_TAG, "conn_id=%d was connected for %d ms", conn_id,
+                 pdTICKS_TO_MS(entry->connection_end - entry->connection_start));
+    }
+    else
+    {
+        ESP_LOGW(HANDSHAKE_TAG, "conn_id=%d disconnected before handshake completed", conn_id);
+    }
+
+    if (active_connections == 0)
+    {
+        // show blue as long as nobody is connected
+        show_rgb_event(false, false, true, 0);
+    }
+
     entry->cert_state = 0;
-
-    ESP_LOGI(HANDSHAKE_TAG, "conn_id=%d was connected for %d ms", conn_id,
-             pdTICKS_TO_MS(entry->connection_end - entry->connection_start));
-
-    // TODO: we scrub the client state here. this means we won't know if he has the reconnection key when he connects again
     delete_client_state_entry(entry);
+}
+
+void set_client_remote_bda(uint16_t conn_id, const uint8_t *bda)
+{
+    client_state_t *entry = get_client_state_entry(conn_id);
+    if (entry)
+    {
+        memcpy(entry->remote_bda, bda, 6);
+    }
+}
+
+#define HANDSHAKE_TIMEOUT_MS 30000
+
+void record_connect_event(void)
+{
+    total_connects++;
+}
+
+void record_disconnect_event(uint8_t reason)
+{
+    total_disconnects++;
+    disconnect_reason_counts[reason]++;
+}
+
+void check_stale_handshakes()
+{
+    TickType_t now = xTaskGetTickCount();
+
+    for (int i = 0; i < MAX_CONNECTIONS; i++)
+    {
+        if (conn_id_map[i] == 0xffff)
+            continue;
+
+        client_state_t *entry = &client_states[i];
+
+        // cert_state 6 means handshake is complete
+        if (entry->cert_state >= 6)
+            continue;
+
+        if (entry->handshake_start == 0)
+            continue;
+
+        TickType_t elapsed = pdTICKS_TO_MS(now - entry->handshake_start);
+        if (elapsed > HANDSHAKE_TIMEOUT_MS)
+        {
+            ESP_LOGW(HANDSHAKE_TAG, "dropping stale handshake conn_id=%d (stuck %d ms in state %d)",
+                     entry->conn_id, (int)elapsed, entry->cert_state);
+            esp_ble_gap_disconnect(entry->remote_bda);
+        }
+    }
 }
 
 static void dump_client_state(int idx, client_state_t *entry)
@@ -192,6 +257,20 @@ void dump_client_states()
     for (int i = 0; i < MAX_CONNECTIONS; i++)
     {
         dump_client_state(i, &client_states[i]);
+    }
+
+    // leak diagnostics: if total_connects - total_disconnects ever climbs above
+    // the host's active_connections, the controller is holding phantom links.
+    ESP_LOGI(HANDSHAKE_TAG, "lifetime: connects=%d disconnects=%d (net=%d)",
+             total_connects, total_disconnects,
+             (int)total_connects - (int)total_disconnects);
+    ESP_LOGI(HANDSHAKE_TAG, "disconnect reasons (HCI code: count):");
+    for (int r = 0; r < 256; r++)
+    {
+        if (disconnect_reason_counts[r])
+        {
+            ESP_LOGI(HANDSHAKE_TAG, "  0x%02x: %d", r, disconnect_reason_counts[r]);
+        }
     }
 }
 

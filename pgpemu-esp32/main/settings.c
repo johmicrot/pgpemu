@@ -6,14 +6,16 @@
 Settings settings = {
     .mutex = NULL,
     .chosen_device = 0,
-    .target_active_connections = 1,
+    .target_active_connections = CONFIG_BT_ACL_CONNECTIONS,
     .autocatch = true,
     .autospin = true,
-    .powerbank_ping = false,
+    .powerbank_ping = true,
     .use_button = false,
     .use_led = false,
     .led_interactions = true,
     .verbose = true,
+    .button_delay_min = 1000,
+    .button_delay_max = 2500,
 };
 
 void init_settings()
@@ -67,6 +69,32 @@ uint8_t get_setting_uint8(uint8_t *var)
 }
 
 bool set_setting_uint8(uint8_t *var, const uint8_t val)
+{
+    if (!var || !xSemaphoreTake(settings.mutex, portMAX_DELAY))
+    {
+        return false;
+    }
+
+    *var = val;
+
+    xSemaphoreGive(settings.mutex);
+    return true;
+}
+
+uint16_t get_setting_uint16(uint16_t *var)
+{
+    if (!var || !xSemaphoreTake(settings.mutex, portMAX_DELAY))
+    {
+        return 0;
+    }
+
+    uint16_t result = *var;
+
+    xSemaphoreGive(settings.mutex);
+    return result;
+}
+
+bool set_setting_uint16(uint16_t *var, const uint16_t val)
 {
     if (!var || !xSemaphoreTake(settings.mutex, portMAX_DELAY))
     {

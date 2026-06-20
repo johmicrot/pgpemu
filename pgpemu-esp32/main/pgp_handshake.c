@@ -25,6 +25,13 @@ void handle_pgp_handshake_first(esp_gatt_if_t gatts_if, uint16_t descr_value, ui
         return;
     }
 
+    // mark the start of the real handshake so the stale-handshake watchdog
+    // doesn't count pairing dialog time
+    if (client_state->handshake_start == 0)
+    {
+        client_state->handshake_start = xTaskGetTickCount();
+    }
+
     if (descr_value == 0x0001)
     {
         client_state->notify = true;

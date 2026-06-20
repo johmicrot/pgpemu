@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 
 #include "driver/uart.h"
@@ -12,6 +13,7 @@
 #include "pgp_gap.h"
 #include "pgp_gatts.h"
 #include "pgp_handshake_multi.h"
+#include "pgp_led_handler.h"
 #include "secrets.h"
 #include "settings.h"
 #include "stats.h"
@@ -44,7 +46,7 @@ void init_uart()
         .stop_bits = UART_STOP_BITS_1,
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .rx_flow_ctrl_thresh = 0,
-        .use_ref_tick = 0};
+        .source_clk = UART_SCLK_DEFAULT}; // v5.x: use_ref_tick replaced by source_clk
 
     uart_param_config(EX_UART_NUM, &uart_config);
 
@@ -185,6 +187,69 @@ static void uart_event_task(void *pvParameters)
                 {
                     ESP_LOGI(UART_TAG, "runtime: %d min", stats_get_runtime());
                 }
+                else if (dtmp[0] == 'e')
+                {
+                    session_stats_t ss;
+                    get_session_stats(&ss);
+                    uint32_t attempts = ss.caught + ss.fled;
+                    ESP_LOGI(UART_TAG, "Session totals: caught=%d, fled=%d, spun=%d, errors=%d, skipped=%d",
+                             ss.caught, ss.fled, ss.spun, ss.errors, ss.pokemon_skipped);
+                    if (attempts > 0)
+                    {
+                        ESP_LOGI(UART_TAG, "Catch rate: %d%% (%d/%d)", (int)(100 * ss.caught / attempts), ss.caught, attempts);
+                    }
+                    // per-connection breakdown
+                    int count = 0;
+                    conn_state_t *states = get_conn_states(&count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (!states[i].active) continue;
+                        uint8_t *m = states[i].mac;
+                        ESP_LOGI(UART_TAG, "  %02x:%02x: caught=%d fled=%d spun=%d skip=%d%s%s%s",
+                                 m[4], m[5],
+                                 states[i].caught, states[i].fled, states[i].spun, states[i].pokemon_skipped,
+                                 states[i].need_balls ? " [NO BALLS]" : "",
+                                 states[i].box_full ? " [BOX FULL]" : "",
+                                 states[i].bag_full ? " [BAG FULL]" : "");
+                    }
+                }
+                else if (dtmp[0] == 'E')
+                {
+                    reset_session_stats();
+                    ESP_LOGI(UART_TAG, "Session stats reset");
+                }
+                else if (dtmp[0] == 'd')
+                {
+                    uint16_t dmin = get_setting_uint16(&settings.button_delay_min);
+                    uint16_t dmax = get_setting_uint16(&settings.button_delay_max);
+                    ESP_LOGI(UART_TAG, "Button delay: %d-%d ms", dmin, dmax);
+                    ESP_LOGI(UART_TAG, "Use 'D' to set (eg. 'D500,2000')");
+                }
+                else if (dtmp[0] == 'D')
+                {
+                    // read remaining bytes for the delay values
+                    uint8_t dbuf[32];
+                    int dsize = uart_read_bytes(EX_UART_NUM, dbuf, sizeof(dbuf) - 1, 5000 / portTICK_PERIOD_MS);
+                    if (dsize > 0)
+                    {
+                        dbuf[dsize] = 0;
+                        int dmin = 0, dmax = 0;
+                        if (sscanf((char *)dbuf, "%d,%d", &dmin, &dmax) == 2 && dmin > 0 && dmax > dmin)
+                        {
+                            set_setting_uint16(&settings.button_delay_min, (uint16_t)dmin);
+                            set_setting_uint16(&settings.button_delay_max, (uint16_t)dmax);
+                            ESP_LOGI(UART_TAG, "Button delay set to %d-%d ms (press 'S' to save permanently)", dmin, dmax);
+                        }
+                        else
+                        {
+                            ESP_LOGE(UART_TAG, "Invalid format. Use: D<min>,<max> (eg. D500,2000)");
+                        }
+                    }
+                    else
+                    {
+                        ESP_LOGE(UART_TAG, "Timeout reading delay values");
+                    }
+                }
                 else if (dtmp[0] == 'R')
                 {
                     // restart esp32
@@ -210,13 +275,24 @@ static void uart_event_task(void *pvParameters)
                 }
                 else if (dtmp[0] == 'h' || dtmp[0] == '?')
                 {
-                    ESP_LOGI(UART_TAG, "Device: %s", PGP_CLONE_NAME);
+                    ESP_LOGI(UART_TAG, "Device: %s (slot %d)", PGP_CLONE_NAME, get_setting_uint8(&settings.chosen_device));
+                    ESP_LOGI(UART_TAG, "Current state: autocatch=%s autospin=%s powerbank=%s conns=%d/%d",
+                             get_setting(&settings.autocatch) ? "ON" : "OFF",
+                             get_setting(&settings.autospin) ? "ON" : "OFF",
+                             get_setting(&settings.powerbank_ping) ? "ON" : "OFF",
+                             get_active_connections(),
+                             get_setting_uint8(&settings.target_active_connections));
+                    ESP_LOGI(UART_TAG, "Button delay: %d-%d ms",
+                             get_setting_uint16(&settings.button_delay_min),
+                             get_setting_uint16(&settings.button_delay_max));
                     ESP_LOGI(UART_TAG, "User Settings (lost on restart unless saved):");
                     ESP_LOGI(UART_TAG, "- s - toggle PGP autospin");
                     ESP_LOGI(UART_TAG, "- c - toggle PGP autocatch");
                     ESP_LOGI(UART_TAG, "- p - toggle powerbank ping");
                     ESP_LOGI(UART_TAG, "- i - toggle showing autospin/catch actions on LED");
                     ESP_LOGI(UART_TAG, "- l - toggle verbose logging");
+                    ESP_LOGI(UART_TAG, "- d - show button press delay");
+                    ESP_LOGI(UART_TAG, "- D<min>,<max> - set button press delay (eg. D500,2000)");
                     ESP_LOGI(UART_TAG, "- m... - set maximum client connections (eg. 3 clients max. with 'm3', up to %d)", CONFIG_BT_ACL_CONNECTIONS);
                     ESP_LOGI(UART_TAG, "- S - save user settings permanently");
                     ESP_LOGI(UART_TAG, "Hardware Settings (only read at boot time, use 'S' to save):");
@@ -229,6 +305,8 @@ static void uart_event_task(void *pvParameters)
                     ESP_LOGI(UART_TAG, "- a - stop BT advertising");
                     ESP_LOGI(UART_TAG, "- t - show BT connection times");
                     ESP_LOGI(UART_TAG, "- C - show BT client states");
+                    ESP_LOGI(UART_TAG, "- e - show session stats (caught/fled/spun)");
+                    ESP_LOGI(UART_TAG, "- E - reset session stats");
                     ESP_LOGI(UART_TAG, "- r - show runtime counter");
                     ESP_LOGI(UART_TAG, "- T - show FreeRTOS task list");
                     ESP_LOGI(UART_TAG, "- R - restart");

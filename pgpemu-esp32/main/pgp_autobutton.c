@@ -3,6 +3,7 @@
 #include "freertos/task.h"
 
 #include "esp_system.h"
+#include "esp_random.h" // esp_random(): split out of esp_system.h in ESP-IDF v5.x
 #include "esp_log.h"
 #include "esp_bt.h"
 #include "esp_gatts_api.h"

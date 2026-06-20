@@ -107,10 +107,17 @@ void app_main()
     }
 
     // done
-    ESP_LOGI(PGPEMU_TAG, "Device: %s", PGP_CLONE_NAME);
+    ESP_LOGI(PGPEMU_TAG, "Device: %s (slot %d)", PGP_CLONE_NAME, settings.chosen_device);
     ESP_LOGI(PGPEMU_TAG, "MAC: %02x:%02x:%02x:%02x:%02x:%02x",
              PGP_MAC[0], PGP_MAC[1], PGP_MAC[2],
              PGP_MAC[3], PGP_MAC[4], PGP_MAC[5]);
+    ESP_LOGI(PGPEMU_TAG, "autocatch=%s autospin=%s powerbank=%s max_conns=%d",
+             settings.autocatch ? "ON" : "OFF",
+             settings.autospin ? "ON" : "OFF",
+             settings.powerbank_ping ? "ON" : "OFF",
+             settings.target_active_connections);
+    ESP_LOGI(PGPEMU_TAG, "button_delay=%d-%d ms",
+             settings.button_delay_min, settings.button_delay_max);
     ESP_LOGI(PGPEMU_TAG, "Ready.");
 
     // make settings available

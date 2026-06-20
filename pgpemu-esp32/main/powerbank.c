@@ -12,7 +12,7 @@ static void powerbank_task(void *pvParameters);
 
 void init_powerbank()
 {
-    xTaskCreate(powerbank_task, "powerbank_task", 4096, NULL, 10, NULL);
+    xTaskCreate(powerbank_task, "powerbank_task", 4096, NULL, 5, NULL);
 }
 
 static void powerbank_task(void *pvParameters)
@@ -37,15 +37,21 @@ static void powerbank_task(void *pvParameters)
             }
 
             ok = wifi_start();
-            ESP_LOGI(POWERBANK_TASK_TAG, "on: %d", ok);
-
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-
-            ok = wifi_stop();
-            ESP_LOGI(POWERBANK_TASK_TAG, "off: %d", ok);
+            if (ok)
+            {
+                // actively scan for APs to draw real current (~100-150mA)
+                // this keeps most powerbanks from turning off
+                wifi_scan_start();
+                wifi_stop();
+                ESP_LOGI(POWERBANK_TASK_TAG, "scan done");
+            }
+            else
+            {
+                ESP_LOGE(POWERBANK_TASK_TAG, "wifi start failed");
+            }
         }
 
-        vTaskDelayUntil(&previousWakeTime, 30000 / portTICK_PERIOD_MS);
+        vTaskDelayUntil(&previousWakeTime, 15000 / portTICK_PERIOD_MS);
     }
 
     vTaskDelete(NULL);

@@ -8,7 +8,8 @@
 
 uint8_t adv_config_done = 0;
 
-static esp_ble_adv_params_t adv_params = {
+// aggressive: 20-40ms interval for fast initial discovery (0 connections)
+static esp_ble_adv_params_t adv_params_fast = {
     .adv_int_min = 0x20,
     .adv_int_max = 0x40,
     .adv_type = ADV_TYPE_IND,
@@ -18,6 +19,23 @@ static esp_ble_adv_params_t adv_params = {
     .channel_map = ADV_CHNL_ALL,
     .adv_filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
 };
+
+// relaxed: 100-200ms interval when already connected (saves power)
+static esp_ble_adv_params_t adv_params_slow = {
+    .adv_int_min = 0xA0,
+    .adv_int_max = 0x140,
+    .adv_type = ADV_TYPE_IND,
+    .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
+    .peer_addr = {0},
+    .peer_addr_type = BLE_ADDR_TYPE_PUBLIC,
+    .channel_map = ADV_CHNL_ALL,
+    .adv_filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY,
+};
+
+static esp_ble_adv_params_t *get_adv_params()
+{
+    return get_active_connections() > 0 ? &adv_params_slow : &adv_params_fast;
+}
 
 void advertise_if_needed()
 {
@@ -34,7 +52,7 @@ void advertise_if_needed()
 
 void pgp_advertise()
 {
-    esp_ble_gap_start_advertising(&adv_params);
+    esp_ble_gap_start_advertising(get_adv_params());
 }
 
 void pgp_advertise_stop()
@@ -89,6 +107,31 @@ void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *par
                  param->update_conn_params.conn_int,
                  param->update_conn_params.latency,
                  param->update_conn_params.timeout);
+        break;
+    case ESP_GAP_BLE_SEC_REQ_EVT:
+        // Samsung/Android sends this security request -- accept it so bonding completes
+        ESP_LOGI(BT_GAP_TAG, "security request from peer");
+        esp_ble_gap_security_rsp(param->ble_security.ble_req.bd_addr, true);
+        break;
+    case ESP_GAP_BLE_AUTH_CMPL_EVT:
+        ESP_LOGI(BT_GAP_TAG, "auth complete: addr=%02x:%02x:%02x:%02x:%02x:%02x, success=%d",
+                 param->ble_security.auth_cmpl.bd_addr[0],
+                 param->ble_security.auth_cmpl.bd_addr[1],
+                 param->ble_security.auth_cmpl.bd_addr[2],
+                 param->ble_security.auth_cmpl.bd_addr[3],
+                 param->ble_security.auth_cmpl.bd_addr[4],
+                 param->ble_security.auth_cmpl.bd_addr[5],
+                 param->ble_security.auth_cmpl.success);
+        if (!param->ble_security.auth_cmpl.success)
+        {
+            ESP_LOGE(BT_GAP_TAG, "auth failed, reason=0x%x", param->ble_security.auth_cmpl.fail_reason);
+        }
+        break;
+    case ESP_GAP_BLE_PASSKEY_NOTIF_EVT:
+    case ESP_GAP_BLE_KEY_EVT:
+    case ESP_GAP_BLE_PASSKEY_REQ_EVT:
+    case ESP_GAP_BLE_NC_REQ_EVT:
+        // handled by the stack with IO_CAP_NONE (Just Works pairing)
         break;
     default:
         break;

@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "esp_system.h"
+#include "esp_mac.h" // esp_base_mac_addr_set(): split out of esp_system.h in ESP-IDF v5.x
 #include "esp_log.h"
 #include "esp_bt.h"
 #include "esp_gap_ble_api.h"

@@ -13,9 +13,11 @@ typedef struct
     // esp bt connection id
     uint16_t conn_id;
     int cert_state;
-    // TODO: we probably need to save the remote mac address so that we associate a reconnecting client with its previous client state
     bool has_reconnect_key;
     bool notify;
+
+    // remote device address (for disconnecting stale handshakes)
+    uint8_t remote_bda[6];
 
     uint8_t cert_buffer[378];
 
@@ -48,5 +50,16 @@ void dump_client_connection_times();
 void connection_start(uint16_t conn_id);
 void connection_update(uint16_t conn_id);
 void connection_stop(uint16_t conn_id);
+
+void set_client_remote_bda(uint16_t conn_id, const uint8_t *bda);
+
+// disconnect clients that have been stuck in handshake for too long
+void check_stale_handshakes();
+
+// instrumentation for diagnosing the controller connection-slot leak:
+// tally lifetime connects and disconnects (by HCI reason code) so we can
+// correlate the trigger when the 4th-connection slot stops being accepted.
+void record_connect_event(void);
+void record_disconnect_event(uint8_t reason);
 
 #endif /* PGP_HANDSHAKE_MULTI_H */

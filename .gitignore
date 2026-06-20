@@ -1,1 +1,32 @@
 .vscode/settings.json
+
+# Claude Code guidance — local only, not for GitHub
+CLAUDE.md
+
+# ESP-IDF build output
+/build/
+
+# Dumped PGP secrets — NEVER commit these (real device keys/MACs)
+secrets/*.yaml
+!secrets/secrets.example.yaml
+secrets/other/
+secrets_old_workaround.c
+BACKUPsecrets.c
+
+# Local backups / scratch artifacts
+*.zip
+*.log
+*.patch
+BACKUP*.c
+**/sdkconfig.bak*
+**/sdkconfig.v44.bak
+
+# Personal notes & local helper scripts (not part of the project)
+johnreadme
+johnreadme.md
+**/johnreadme
+pgpemu-esp32c3/BLE_DEBUG_NOTES.md
+pgpemu-esp32c3/CLEANUP.md
+serial_helper.py
+secrets/secret_convert.py
+secrets/run_secret_convert.md

@@ -32,6 +32,10 @@ typedef struct
 
     // verbose log messages
     bool verbose;
+
+    // auto button press delay range in ms
+    uint16_t button_delay_min;
+    uint16_t button_delay_max;
 } Settings;
 
 extern Settings settings;
@@ -42,6 +46,8 @@ bool toggle_setting(bool *var);
 bool get_setting(bool *var);
 uint8_t get_setting_uint8(uint8_t *var);
 bool set_setting_uint8(uint8_t *var, const uint8_t val);
+uint16_t get_setting_uint16(uint16_t *var);
+bool set_setting_uint16(uint16_t *var, const uint16_t val);
 bool set_chosen_device(uint8_t id);
 
 #endif /* SETTINGS_H */

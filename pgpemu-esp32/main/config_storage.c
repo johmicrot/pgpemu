@@ -19,6 +19,8 @@ static const char KEY_USE_BUTTON[] = "usebut";
 static const char KEY_USE_LED[] = "useled";
 static const char KEY_SHOW_LED_INTERACTIONS[] = "ledinter";
 static const char KEY_VERBOSE[] = "verbose";
+static const char KEY_BUTTON_DELAY_MIN[] = "btnmin";
+static const char KEY_BUTTON_DELAY_MAX[] = "btnmax";
 
 void init_config_storage()
 {
@@ -133,7 +135,44 @@ void read_stored_settings(bool use_mutex)
         }
     }
 
+    // read uint16_t settings
+    bool btn_needs_init = false;
+    uint16_t btn_min = 0, btn_max = 0;
+    err = nvs_get_u16(user_settings_handle, KEY_BUTTON_DELAY_MIN, &btn_min);
+    if (err == ESP_OK)
+    {
+        settings.button_delay_min = btn_min;
+    }
+    else if (err == ESP_ERR_NVS_NOT_FOUND)
+    {
+        btn_needs_init = true;
+    }
+    err = nvs_get_u16(user_settings_handle, KEY_BUTTON_DELAY_MAX, &btn_max);
+    if (err == ESP_OK)
+    {
+        settings.button_delay_max = btn_max;
+    }
+    else if (err == ESP_ERR_NVS_NOT_FOUND)
+    {
+        btn_needs_init = true;
+    }
+
     nvs_close(user_settings_handle);
+
+    // save defaults for new settings that don't exist in NVS yet
+    if (btn_needs_init)
+    {
+        nvs_handle_t rw_handle;
+        err = nvs_open("user_settings", NVS_READWRITE, &rw_handle);
+        if (err == ESP_OK)
+        {
+            nvs_set_u16(rw_handle, KEY_BUTTON_DELAY_MIN, settings.button_delay_min);
+            nvs_set_u16(rw_handle, KEY_BUTTON_DELAY_MAX, settings.button_delay_max);
+            nvs_commit(rw_handle);
+            nvs_close(rw_handle);
+            ESP_LOGI(CONFIG_STORAGE_TAG, "saved default button delay settings");
+        }
+    }
 
     if (use_mutex)
     {
@@ -180,6 +219,12 @@ bool write_config_storage()
     all_ok = all_ok && nvs_write_check(CONFIG_STORAGE_TAG, err, KEY_CHOSEN_DEVICE);
     err = nvs_set_u8(user_settings_handle, KEY_CONNECTION_COUNT, settings.target_active_connections);
     all_ok = all_ok && nvs_write_check(CONFIG_STORAGE_TAG, err, KEY_CONNECTION_COUNT);
+
+    // uint16s
+    err = nvs_set_u16(user_settings_handle, KEY_BUTTON_DELAY_MIN, settings.button_delay_min);
+    all_ok = all_ok && nvs_write_check(CONFIG_STORAGE_TAG, err, KEY_BUTTON_DELAY_MIN);
+    err = nvs_set_u16(user_settings_handle, KEY_BUTTON_DELAY_MAX, settings.button_delay_max);
+    all_ok = all_ok && nvs_write_check(CONFIG_STORAGE_TAG, err, KEY_BUTTON_DELAY_MAX);
 
     // give it back in any of the following cases
     xSemaphoreGive(settings.mutex);

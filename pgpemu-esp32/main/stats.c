@@ -6,6 +6,8 @@
 #include "stats.h"
 
 #include "log_tags.h"
+#include "pgp_handshake_multi.h"
+#include "pgp_led_handler.h"
 
 static void stats_task(void *pvParameters);
 
@@ -16,7 +18,7 @@ static const uint32_t runtime_max = 500; // only count until about 3 days to avo
 
 void init_stats()
 {
-    xTaskCreate(stats_task, "stats_task", 2048, NULL, 9, NULL);
+    xTaskCreate(stats_task, "stats_task", 2048, NULL, 4, NULL);
 }
 
 uint32_t stats_get_runtime()
@@ -89,20 +91,51 @@ static void stats_task(void *pvParameters)
 
     ESP_LOGI(STATS_TAG, "task start");
 
+    // tick counter: write runtime to NVS every 40 ticks (40 * 15s = 10 min)
+    // print session stats every 20 ticks (20 * 15s = 5 min)
+    int tick = 0;
+    const int runtime_write_interval = 40;
+    const int stats_print_interval = 20;
+    bool runtime_stopped = false;
+
     while (true)
     {
-        if (runtime > runtime_max) {
-            ESP_LOGI(STATS_TAG, "stopping runtime counting to avoid flash wear at count %d", runtime);
-            break;
+        vTaskDelayUntil(&previousWakeTime, 15000 / portTICK_PERIOD_MS);
+
+        // check for stuck handshakes every 15 seconds
+        check_stale_handshakes();
+
+        tick++;
+
+        // print session stats every 5 minutes if there's any activity
+        if (tick % stats_print_interval == 0)
+        {
+            session_stats_t ss;
+            get_session_stats(&ss);
+            if (ss.caught || ss.fled || ss.spun || ss.errors)
+            {
+                ESP_LOGI(STATS_TAG, "Session: caught=%d, fled=%d, spun=%d, skipped=%d, conns=%d",
+                         ss.caught, ss.fled, ss.spun, ss.pokemon_skipped,
+                         get_active_connections());
+            }
         }
 
-        // every 10 minutes
-        vTaskDelayUntil(&previousWakeTime, (10 * 60 * 1000) / portTICK_PERIOD_MS);
+        if (runtime_stopped)
+            continue;
 
-        runtime++;
-        write_runtime(runtime);
-        ESP_LOGD(STATS_TAG, "runtime counter now: %d min", 10 * runtime);
+        if (tick >= runtime_write_interval)
+        {
+            tick = 0;
+
+            if (runtime > runtime_max) {
+                ESP_LOGI(STATS_TAG, "stopping runtime counting to avoid flash wear at count %d", runtime);
+                runtime_stopped = true;
+                continue;
+            }
+
+            runtime++;
+            write_runtime(runtime);
+            ESP_LOGD(STATS_TAG, "runtime counter now: %d min", 10 * runtime);
+        }
     }
-
-    vTaskDelete(NULL);
 }

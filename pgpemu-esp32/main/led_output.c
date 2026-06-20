@@ -15,9 +15,15 @@ typedef struct
     int duration_ms;
 } LedEvent;
 
+#if CONFIG_IDF_TARGET_ESP32C3
+static const int CONFIG_GPIO_OUTPUT_RED = GPIO_NUM_3;
+static const int CONFIG_GPIO_OUTPUT_GREEN = GPIO_NUM_4;
+static const int CONFIG_GPIO_OUTPUT_BLUE = GPIO_NUM_5;
+#else
 static const int CONFIG_GPIO_OUTPUT_RED = GPIO_NUM_27;
 static const int CONFIG_GPIO_OUTPUT_GREEN = GPIO_NUM_26;
 static const int CONFIG_GPIO_OUTPUT_BLUE = GPIO_NUM_25;
+#endif
 
 static void leds_off();
 static void led_output_task(void *pvParameters);

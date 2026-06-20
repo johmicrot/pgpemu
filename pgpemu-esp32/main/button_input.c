@@ -12,7 +12,11 @@
 #include "log_tags.h"
 #include "settings.h"
 
+#if CONFIG_IDF_TARGET_ESP32C3
+static const int CONFIG_GPIO_INPUT_BUTTON0 = GPIO_NUM_9;
+#else
 static const int CONFIG_GPIO_INPUT_BUTTON0 = GPIO_NUM_14;
+#endif
 
 static void button_input_task(void *pvParameters);
 static QueueHandle_t button_input_queue;

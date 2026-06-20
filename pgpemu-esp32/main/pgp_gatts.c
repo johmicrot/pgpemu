@@ -382,6 +382,11 @@ void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts
                  param->connect.remote_bda[0], param->connect.remote_bda[1], param->connect.remote_bda[2],
                  param->connect.remote_bda[3], param->connect.remote_bda[4], param->connect.remote_bda[5]);
 
+        // pre-create client state entry and store the remote address
+        get_or_create_client_state_entry(param->connect.conn_id);
+        set_client_remote_bda(param->connect.conn_id, param->connect.remote_bda);
+        record_connect_event();
+
         esp_ble_conn_update_params_t conn_params = {
             .min_int = 0,
             .max_int = 0,
@@ -400,9 +405,10 @@ void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts
         esp_ble_set_encryption(param->connect.remote_bda, ESP_BLE_SEC_ENCRYPT_MITM);
         break;
     case ESP_GATTS_DISCONNECT_EVT:
+        record_disconnect_event(param->disconnect.reason);
         pgp_handshake_disconnect(param->disconnect.conn_id);
 
-        ESP_LOGW(BT_GATTS_TAG, "ESP_GATTS_DISCONNECT_EVT, reason=%d, active_connections=%d",
+        ESP_LOGW(BT_GATTS_TAG, "ESP_GATTS_DISCONNECT_EVT, reason=0x%02x, active_connections=%d",
                  param->disconnect.reason, get_active_connections());
 
         advertise_if_needed();
